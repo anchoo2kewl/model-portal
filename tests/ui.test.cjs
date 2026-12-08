@@ -77,3 +77,11 @@ test('a delayed invalid response body cannot disclose prior account data',async(
   resolveBody('privatevalue');await pending;
   assert.doesNotMatch(f.elements.get('status').textContent,/privatevalue/);assert.equal(f.elements.get('key-value').value,'');
 });
+
+test('invalid JSON errors do not display response content',async()=>{
+  const f=await fixture();const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/keys'&&options?.method==='POST'?{ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=> 'privatevalue'}:previous(path,options);
+  f.context.document.getElementById('key-name').value='test';
+  await f.elements.get('key-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  assert.match(f.elements.get('status').textContent,/unexpected response/);assert.doesNotMatch(f.elements.get('status').textContent,/privatevalue/);
+});

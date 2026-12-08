@@ -13,8 +13,9 @@ async function api(path, method = 'GET', body) {
   const text = response.status === 204 ? '' : await response.text();
   if (generation !== epoch) throw new DOMException('Session changed.', 'AbortError');
   if (text && !response.headers.get('content-type')?.toLowerCase().includes('application/json')) throw new Error('The server returned an unexpected response.');
-  const result = text ? JSON.parse(text) : null;
-  if (generation !== epoch) throw new DOMException('Session changed.', 'AbortError');
+  let result = null;
+  try { result = text ? JSON.parse(text) : null; }
+  catch { throw new Error('The server returned an unexpected response.'); }
   return result;
 }
 function signOut() {

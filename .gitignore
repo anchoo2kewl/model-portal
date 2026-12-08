@@ -1,0 +1,9 @@
+/target/
+/data/
+*.db
+*.db-*
+
+/graphify-out/
+.env
+*.key
+*.pem

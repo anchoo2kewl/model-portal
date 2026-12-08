@@ -11,12 +11,12 @@ async function fixture() {
     fetch: async (path) => {
       if(path==='/portal/keys' && resolveKey===null) return new Promise(resolve => {resolveKey=resolve;});
       const body = path==='/portal/me' ? {email:'first@example.com',admin:false} : path==='/v1/models' ? {data:[{id:'test-model'}]} : [];
-      return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>body};
+      return {ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify(body)};
     }
   });
   vm.runInContext(fs.readFileSync('static/app.js','utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
-  return {context,elements, deferKey(){resolveKey=null;},resolveKey(value){resolveKey({ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({key:value})});}};
+  return {context,elements, deferKey(){resolveKey=null;},resolveKey(value){resolveKey({ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify({key:value})});}};
 }
 test('a delayed key response cannot cross sign-out and account changes',async()=>{
   const f=await fixture();f.deferKey();f.context.document.getElementById('key-name').value='first account';
@@ -46,9 +46,34 @@ test('a final SSE data line without a newline is retained',async()=>{
 
 test('user creation accepts an empty 201 response and clears the initial password',async()=>{
   const f=await fixture();const previous=f.context.fetch;
-  f.context.fetch=async(path,options)=>path==='/portal/users'&&options?.method==='POST'?{ok:true,status:201,headers:{get:()=>null},json:async()=>{throw new Error('empty JSON body');}}:previous(path,options);
+  f.context.fetch=async(path,options)=>path==='/portal/users'&&options?.method==='POST'?{ok:true,status:201,headers:{get:()=>null},text:async()=>''}:previous(path,options);
   f.context.document.getElementById('user-email').value='new@example.com';
   f.context.document.getElementById('user-password').value='synthetic-initial-password';
   await f.elements.get('user-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
   assert.equal(f.elements.get('user-password').value,'');assert.equal(f.elements.get('user-email').value,'');
+});
+
+test('JSON media types are case-insensitive',async()=>{
+  const f=await fixture();const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/keys'&&options?.method==='POST'?{ok:true,status:200,headers:{get:()=> 'Application/JSON'},text:async()=>JSON.stringify({key:'ai_synthetic_case_test'})}:previous(path,options);
+  f.context.document.getElementById('key-name').value='test';
+  await f.elements.get('key-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  assert.equal(f.elements.get('key-value').value,'ai_synthetic_case_test');
+});
+test('HTML success pages do not report account creation success',async()=>{
+  const f=await fixture();const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/users'&&options?.method==='POST'?{ok:true,status:200,headers:{get:()=> 'text/html'},text:async()=>'<html>proxy login</html>'}:previous(path,options);
+  f.context.document.getElementById('user-email').value='new@example.com';f.context.document.getElementById('user-password').value='synthetic-initial-password';
+  await f.elements.get('user-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  assert.equal(f.elements.get('user-email').value,'new@example.com');assert.match(f.elements.get('status').textContent,/unexpected response/);
+});
+
+test('a delayed invalid response body cannot disclose prior account data',async()=>{
+  const f=await fixture();const previous=f.context.fetch;let resolveBody;
+  f.context.fetch=async(path,options)=>path==='/portal/keys'&&options?.method==='POST'?{ok:true,status:200,headers:{get:()=> 'application/json'},text:()=>new Promise(resolve=>{resolveBody=resolve;})}:previous(path,options);
+  f.context.document.getElementById('key-name').value='test';
+  const pending=f.elements.get('key-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  await new Promise(resolve=>setImmediate(resolve));vm.runInContext('signOut(); epoch += 1; signedIn = true;',f.context);
+  resolveBody('privatevalue');await pending;
+  assert.doesNotMatch(f.elements.get('status').textContent,/privatevalue/);assert.equal(f.elements.get('key-value').value,'');
 });

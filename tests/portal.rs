@@ -874,3 +874,100 @@ async fn incomplete_body_times_out_and_releases_capacity() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn duplicate_email_is_a_client_error() {
+    let app = app().await;
+    let cookie = login(app.clone(), "admin@example.com").await;
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            "/portal/users",
+            json!({"email":"ADMIN@example.com","password":PASSWORD}),
+            Some(&cookie),
+            None,
+            Some(ORIGIN)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn classifier_and_responses_preserve_their_contracts() {
+    let upstream = Router::new()
+        .route(
+            "/v1/decide",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(body, json!({"state":{"synthetic":true},"questions":{}}));
+                axum::Json(json!({"answers":{"result":{"p":0.5}}}))
+            }),
+        )
+        .route(
+            "/v1/responses",
+            post(|axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(body["model"], "model-a");
+                axum::Json(json!({"output_text":"synthetic"}))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
+    let store = Store::open(":memory:").await.unwrap();
+    store
+        .create_user(
+            "member@example.com",
+            &password_hash(PASSWORD).unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let id = store.users().await.unwrap()[0].id;
+    let key = store.create_key(id, "test").await.unwrap();
+    let app = App::new(
+        store,
+        token(),
+        ORIGIN.into(),
+        format!("http://{address}"),
+        vec!["model-a".into()],
+    )
+    .unwrap();
+    for (path, body) in [
+        (
+            "/v1/decide",
+            json!({"state":{"synthetic":true},"questions":{}}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"model-a","input":"synthetic"}),
+        ),
+    ] {
+        assert_eq!(
+            call(app.clone(), "POST", path, body, None, Some(&key), None)
+                .await
+                .0,
+            StatusCode::OK
+        );
+    }
+    for deployment in ["..", "%2e%2e", "%2f", "model%2fa"] {
+        assert_eq!(
+            call(
+                app.clone(),
+                "POST",
+                &format!("/openai/deployments/{deployment}/chat/completions"),
+                json!({}),
+                None,
+                Some("opaque-service-key"),
+                None
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    server.abort();
+}

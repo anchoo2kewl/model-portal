@@ -11,12 +11,12 @@ async function fixture() {
     fetch: async (path) => {
       if(path==='/portal/keys' && resolveKey===null) return new Promise(resolve => {resolveKey=resolve;});
       const body = path==='/portal/me' ? {email:'first@example.com',admin:false} : path==='/v1/models' ? {data:[{id:'test-model'}]} : [];
-      return {ok:true,status:200,json:async()=>body};
+      return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>body};
     }
   });
   vm.runInContext(fs.readFileSync('static/app.js','utf8'),context);
   await new Promise(resolve=>setImmediate(resolve));
-  return {context,elements, deferKey(){resolveKey=null;},resolveKey(value){resolveKey({ok:true,status:200,json:async()=>({key:value})});}};
+  return {context,elements, deferKey(){resolveKey=null;},resolveKey(value){resolveKey({ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({key:value})});}};
 }
 test('a delayed key response cannot cross sign-out and account changes',async()=>{
   const f=await fixture();f.deferKey();f.context.document.getElementById('key-name').value='first account';
@@ -42,4 +42,13 @@ test('a final SSE data line without a newline is retained',async()=>{
   f.context.document.getElementById('prompt').value='synthetic';
   await f.elements.get('chat-form').onsubmit({preventDefault(){}});
   assert.equal(vm.runInContext('history[1].content',f.context),'tail');
+});
+
+test('user creation accepts an empty 201 response and clears the initial password',async()=>{
+  const f=await fixture();const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/users'&&options?.method==='POST'?{ok:true,status:201,headers:{get:()=>null},json:async()=>{throw new Error('empty JSON body');}}:previous(path,options);
+  f.context.document.getElementById('user-email').value='new@example.com';
+  f.context.document.getElementById('user-password').value='synthetic-initial-password';
+  await f.elements.get('user-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  assert.equal(f.elements.get('user-password').value,'');assert.equal(f.elements.get('user-email').value,'');
 });

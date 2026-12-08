@@ -95,7 +95,13 @@ impl Store {
                 "INSERT INTO users(email,password,admin) VALUES(?1,?2,?3)",
                 turso::params![email.to_lowercase(), hash, i64::from(admin)],
             )
-            .await?;
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                match error {
+                    turso::Error::Constraint(_) => InvalidInput("email already exists").into(),
+                    other => other.into(),
+                }
+            })?;
         Ok(())
     }
 

@@ -485,6 +485,17 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
         app.gateway_key.clone()
     };
     let path = req.uri().path().to_owned();
+    if let Some(deployment) = path
+        .strip_prefix("/openai/deployments/")
+        .and_then(|rest| rest.strip_suffix("/chat/completions"))
+        && (deployment.is_empty()
+            || matches!(deployment, "." | "..")
+            || !deployment
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.')))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let target = req
         .uri()
         .path_and_query()

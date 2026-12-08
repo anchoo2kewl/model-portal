@@ -10,7 +10,7 @@ async function api(path, method = 'GET', body) {
     if (response.status === 401 && signedIn) { signOut(); }
     throw new Error(response.status === 429 ? 'The service is busy. Please wait and try again.' : response.status === 401 ? 'Check your email and password.' : 'The request failed. Please check your input and try again.');
   }
-  const result = response.status === 204 ? null : await response.json();
+  const result = response.status === 204 || !response.headers.get('content-type')?.includes('application/json') ? null : await response.json();
   if (generation !== epoch) throw new DOMException('Session changed.', 'AbortError');
   return result;
 }

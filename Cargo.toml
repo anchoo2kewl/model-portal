@@ -1,0 +1,28 @@
+[package]
+name = "model-portal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+rust-version = "1.98"
+description = "Private chat and model-independent API keys for local model gateways"
+
+[dependencies]
+argon2 = { version = "0.6", features = ["getrandom"] }
+axum = "0.8"
+hex = "0.4"
+http-body = "1"
+http-body-util = "0.1"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+turso = { version = "=0.8.4", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }

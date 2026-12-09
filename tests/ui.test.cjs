@@ -3,15 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 function element() { return { value:'', textContent:'', hidden:false, disabled:false, append(){}, replaceChildren(){}, focus(){}, classList:{toggle(){}}, showModal(){this.open=true;}, close(){this.open=false;} }; }
-async function fixture() {
+async function fixture(options = {}) {
   const elements = new Map(); let resolveKey;
   const context = vm.createContext({
     document: {getElementById(id) {if(!elements.has(id)) elements.set(id,element()); return elements.get(id);},querySelectorAll(){return [];},createElement:element},
     location:{origin:'https://portal.example'},setTimeout(){},DOMException,AbortController,TextDecoder,
     fetch: async (path) => {
+      if(path==='/portal/config' && options.config) return options.config;
       if(path==='/portal/keys' && resolveKey===null) return new Promise(resolve => {resolveKey=resolve;});
       const body = path==='/portal/me' ? {email:'first@example.com',admin:false} : path==='/v1/models' ? {data:[{id:'test-model'}]} : [];
-      return {ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify(body)};
+      return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>body,text:async()=>JSON.stringify(body)};
     }
   });
   vm.runInContext(fs.readFileSync('static/app.js','utf8'),context);
@@ -185,4 +186,16 @@ test('an immediate initial sign-out runs after passkey state is initialized',asy
   const elements=new Map();const context=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},querySelectorAll(){return [];}},setTimeout(){}});
   vm.runInContext(source.slice(0,end)+'\nsignOut();',context);
   assert.equal(vm.runInContext('signedIn',context),false);
+});
+
+test('public workspace configuration survives a session change',async()=>{
+  let finish;
+  const config=new Promise(resolve=>{finish=resolve;});
+  const f=await fixture({config});
+  vm.runInContext('signOut()',f.context);
+  finish({ok:true,json:async()=>({brand:{name:'Private workspace',tagline:'One place for models.'},password_reset:true})});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.elements.get('brand-name').textContent,'Private workspace');
+  assert.equal(f.elements.get('brand-tagline').textContent,'One place for models.');
+  assert.equal(f.elements.get('forgot-password').hidden,false);
 });

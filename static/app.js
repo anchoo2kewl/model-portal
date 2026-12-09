@@ -243,7 +243,10 @@ if (location.hash?.startsWith('#reset=')) {
   resetToken = location.hash.slice(7); globalThis.history.replaceState(null,'',location.pathname);
   if (/^[a-f0-9]{64}$/.test(resetToken)) $('reset-dialog').showModal(); else resetToken = null;
 }
-api('/portal/config').then(config => {
+fetch('/portal/config', {credentials:'omit'}).then(response => {
+  if (!response.ok) throw new Error('Workspace configuration unavailable.');
+  return response.json();
+}).then(config => {
   if (config.brand?.name) { $('brand-name').textContent = config.brand.name; document.title = config.brand.name; }
   if (config.brand?.tagline) $('brand-tagline').textContent = config.brand.tagline;
   $('forgot-password').hidden = !config.password_reset;

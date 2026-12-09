@@ -120,6 +120,15 @@ pub fn router(app: Arc<App>) -> Router {
             get(|| async { Html(include_str!("../static/index.html")) }),
         )
         .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../static/favicon.svg"),
+                )
+            }),
+        )
+        .route(
             "/app.css",
             get(|| async {
                 (

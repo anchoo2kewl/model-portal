@@ -971,3 +971,24 @@ async fn classifier_and_responses_preserve_their_contracts() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn landing_page_links_to_public_favicon() {
+    let app = app().await;
+    let (status, _, body) = call(app.clone(), "GET", "/", json!(null), None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("href=\"/favicon.svg\"")
+    );
+    let (status, headers, body) =
+        call(app, "GET", "/favicon.svg", json!(null), None, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/svg+xml");
+    assert!(
+        String::from_utf8(body)
+            .unwrap()
+            .contains("viewBox=\"0 0 48 48\"")
+    );
+}

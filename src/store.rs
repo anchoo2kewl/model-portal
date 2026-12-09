@@ -80,6 +80,22 @@ impl Store {
         ] {
             connection.execute(sql, ()).await?;
         }
+        let mut columns = connection.query("PRAGMA table_info(api_keys)", ()).await?;
+        let mut has_policy = false;
+        while let Some(row) = columns.next().await? {
+            if row.get::<String>(1)? == "restricted" {
+                has_policy = true;
+            }
+        }
+        drop(columns);
+        if !has_policy {
+            connection
+                .execute(
+                    "ALTER TABLE api_keys ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0",
+                    (),
+                )
+                .await?;
+        }
         Ok(Self {
             _database: database,
             connection,
@@ -146,16 +162,23 @@ impl Store {
     }
 
     pub async fn authenticate(&self, raw: &str, api: bool) -> Result<Option<User>> {
-        let sql = if api {
-            "SELECT u.id,u.email,u.admin,u.disabled FROM users u JOIN api_keys k ON u.id=k.user_id WHERE k.hash=?1 AND k.expires>?2 AND u.disabled=0"
-        } else {
-            "SELECT u.id,u.email,u.admin,u.disabled FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.hash=?1 AND s.expires>?2 AND u.disabled=0"
-        };
+        if api {
+            return Ok(self.authenticate_key(raw).await?.map(|(user, _)| user));
+        }
+        let sql = "SELECT u.id,u.email,u.admin,u.disabled FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.hash=?1 AND s.expires>?2 AND u.disabled=0";
         let mut rows = self
             .connection
             .query(sql, turso::params![digest(raw), now()])
             .await?;
         rows.next().await?.map(|row| read_user(&row)).transpose()
+    }
+
+    pub async fn authenticate_key(&self, raw: &str) -> Result<Option<(User, bool)>> {
+        let mut rows=self.connection.query("SELECT u.id,u.email,u.admin,u.disabled,k.restricted FROM users u JOIN api_keys k ON u.id=k.user_id WHERE k.hash=?1 AND k.expires>?2 AND u.disabled=0",turso::params![digest(raw),now()]).await?;
+        rows.next()
+            .await?
+            .map(|row| Ok((read_user(&row)?, row.get::<i64>(4)? != 0)))
+            .transpose()
     }
 
     pub async fn logout(&self, raw: &str) -> Result<()> {
@@ -166,15 +189,24 @@ impl Store {
     }
 
     pub async fn keys(&self, id: i64) -> Result<Vec<serde_json::Value>> {
-        let mut rows = self.connection.query("SELECT hash,name,prefix,created,expires FROM api_keys WHERE user_id=?1 ORDER BY created DESC", [id]).await?;
+        let mut rows = self.connection.query("SELECT hash,name,prefix,created,expires,restricted FROM api_keys WHERE user_id=?1 ORDER BY created DESC", [id]).await?;
         let mut keys = Vec::new();
         while let Some(row) = rows.next().await? {
-            keys.push(serde_json::json!({"id":row.get::<String>(0)?,"name":row.get::<String>(1)?,"prefix":row.get::<String>(2)?,"created":row.get::<i64>(3)?,"expires":row.get::<i64>(4)?}));
+            keys.push(serde_json::json!({"id":row.get::<String>(0)?,"name":row.get::<String>(1)?,"prefix":row.get::<String>(2)?,"created":row.get::<i64>(3)?,"expires":row.get::<i64>(4)?,"restricted":row.get::<i64>(5)?!=0}));
         }
         Ok(keys)
     }
 
     pub async fn create_key(&self, id: i64, name: &str) -> Result<String> {
+        self.create_key_with_policy(id, name, false).await
+    }
+
+    pub async fn create_key_with_policy(
+        &self,
+        id: i64,
+        name: &str,
+        restricted: bool,
+    ) -> Result<String> {
         if name.trim().is_empty() || name.len() > 80 {
             return Err(InvalidInput("key name must contain 1 to 80 bytes").into());
         }
@@ -187,18 +219,28 @@ impl Store {
         let raw = format!("ai_{}", token());
         self.connection
             .execute(
-                "INSERT INTO api_keys VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO api_keys(hash,user_id,name,prefix,created,expires,restricted) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 turso::params![
                     digest(&raw),
                     id,
                     name,
                     &raw[..11],
                     now(),
-                    now() + 90 * 86400
+                    now() + 90 * 86400, i64::from(restricted)
                 ],
             )
             .await?;
         Ok(raw)
+    }
+
+    pub async fn set_key_policy(&self, id: i64, hash: &str, restricted: bool) -> Result<()> {
+        self.connection
+            .execute(
+                "UPDATE api_keys SET restricted=?1 WHERE user_id=?2 AND hash=?3",
+                turso::params![i64::from(restricted), id, hash],
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn revoke(&self, id: i64, hash: &str) -> Result<()> {

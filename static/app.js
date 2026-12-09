@@ -1,6 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 let history = [], controller = null, signedIn = false, epoch = 0;
+let restrictedAvailable = false, restrictedLabel = 'Restricted';
 const say = (message) => { $('status').textContent = message; setTimeout(() => { $('status').textContent = ''; }, 6000); };
 async function api(path, method = 'GET', body) {
   const generation = epoch;
@@ -22,7 +23,7 @@ function signOut() {
   epoch += 1; signedIn = false; controller?.abort(); controller = null; history = []; $('messages').replaceChildren();
   for (const id of ['prompt', 'key-name', 'user-email', 'user-password', 'classify-state', 'email', 'password']) $(id).value = '';
   $('classify-result').textContent = ''; $('identity').textContent = ''; $('send').disabled = false; $('stop').hidden = true;
-  $('key-value').value = ''; $('new-key').hidden = true; $('password').value = ''; $('user-password').value = '';
+  $('key-value').value = ''; $('new-key').hidden = true; $('key-policy').value = 'general'; $('password').value = ''; $('user-password').value = '';
   $('workspace').hidden = true; $('logout').hidden = true; $('landing').hidden = false;
   $('key-list').replaceChildren(); $('user-list').replaceChildren();
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'chat-panel';
@@ -34,6 +35,8 @@ async function enter() {
   $('landing').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
   const models = await api('/v1/models'); $('model').replaceChildren();
   for (const model of models.data) { const option = document.createElement('option'); option.value = model.id; option.textContent = model.id; $('model').append(option); }
+  const policy = await api('/portal/policy'); restrictedAvailable = !!policy.restricted_available; restrictedLabel = policy.restricted_label || 'Restricted';
+  $('restricted-option').hidden = !restrictedAvailable; $('restricted-option').textContent = restrictedLabel;
   $('base-url').textContent = `${location.origin}/v1`;
   await loadKeys(); if (me.admin) await loadUsers();
 }
@@ -103,14 +106,19 @@ function row(title, detail, action, onClick) {
 async function loadKeys() {
   const keys = await api('/portal/keys'); $('key-list').replaceChildren();
   if (!keys.length) $('key-list').textContent = 'No API keys yet.';
-  for (const key of keys) $('key-list').append(row(key.name, `${key.prefix}… · Expires ${new Date(key.expires * 1000).toLocaleDateString()}`, 'Revoke', async () => {
+  for (const key of keys) { const item = row(key.name, `${key.restricted ? restrictedLabel : 'General'} · ${key.prefix}… · Expires ${new Date(key.expires * 1000).toLocaleDateString()}`, 'Revoke', async () => {
     if (!confirm('Revoke this key? Applications that use it will lose access.')) return;
     try { await api(`/portal/keys/${key.id}`, 'DELETE'); await loadKeys(); say('Key revoked.'); } catch (error) { say(error.message); }
-  }));
+  });
+    if (restrictedAvailable || key.restricted) { const button = document.createElement('button'); button.className = 'subtle'; button.textContent = key.restricted ? 'Make general' : `Use ${restrictedLabel}`; button.onclick = async () => {
+      if (!confirm('Change this key policy? The same key will use the new policy immediately.')) return;
+      try { await api(`/portal/keys/${key.id}`, 'PUT', { restricted: !key.restricted }); await loadKeys(); say('Key policy changed.'); } catch (error) { say(error.message); }
+    }; item.append(button); } $('key-list').append(item);
+  }
 }
 $('key-form').onsubmit = async (event) => {
   event.preventDefault(); const button = event.submitter; button.disabled = true;
-  try { const result = await api('/portal/keys', 'POST', { name: $('key-name').value }); $('key-value').value = result.key; $('new-key').hidden = false; $('key-name').value = ''; await loadKeys(); }
+  try { const result = await api('/portal/keys', 'POST', { name: $('key-name').value, restricted: $('key-policy').value === 'restricted' }); $('key-value').value = result.key; $('new-key').hidden = false; $('key-name').value = ''; await loadKeys(); }
   catch (error) { say(error.message); } finally { button.disabled = false; }
 };
 $('copy-key').onclick = async () => { try { await navigator.clipboard.writeText($('key-value').value); say('Key copied.'); } catch { say('Select and copy the key manually.'); } };

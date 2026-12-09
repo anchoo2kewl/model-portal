@@ -26,7 +26,9 @@ Configure the service with your process manager:
 | --- | --- |
 | `PORTAL_ORIGIN` | Exact public HTTPS origin, without a trailing slash |
 | `PORTAL_MODELS` | Comma-separated gateway model IDs |
-| `PORTAL_GATEWAY_KEY` | Gateway credential, at least 32 bytes; supply through your secret manager |
+| `PORTAL_GATEWAY_KEY` | General gateway credential, at least 32 bytes; supply through your secret manager |
+| `PORTAL_RESTRICTED_GATEWAY_KEY` | Optional distinct gateway credential that enforces your application scope |
+| `PORTAL_RESTRICTED_LABEL` | Display name for that scope; default `Restricted` |
 | `PORTAL_GATEWAY_URL` | Local HTTP gateway; default `http://127.0.0.1:8080` |
 | `PORTAL_LISTEN` | Loopback listener; default `127.0.0.1:8084` |
 | `PORTAL_DATA_DIR` | Private database directory; default `data` |
@@ -48,7 +50,15 @@ The first administrator signs in and uses **People** to create member accounts.
 There is no sign-up route. Account passwords require 16–256 bytes.
 Transfer initial passwords through your approved secure channel.
 
+Portal accounts are for trusted key issuers. Give external clients API keys, rather than portal accounts.
 Members can create and revoke their own API keys. Each new key appears once.
+When a restricted gateway credential is configured, issuers select General or Restricted for each key.
+The database stores that choice. Issuers can change it without rotating the key.
+Inference request fields cannot change it. API keys cannot change their own policy.
+The portal selects the backend credential from the stored policy on each request.
+The upstream gateway must enforce the restricted credential's application scope.
+A missing restricted credential returns an error for restricted keys.
+Existing keys retain general access when the database migrates.
 The database stores Argon2id password hashes and SHA-256 token hashes, rather than
 passwords, session secrets, or complete API keys. Every request checks the user state.
 API keys cannot manage accounts or create additional keys; those operations require

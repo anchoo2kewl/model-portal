@@ -32,6 +32,8 @@ pub struct App {
     origin: String,
     gateway: String,
     gateway_key: String,
+    restricted_gateway_key: Option<String>,
+    restricted_label: String,
     dummy_hash: String,
     login_window: Mutex<(i64, u32)>,
     password_slots: Arc<Semaphore>,
@@ -78,12 +80,31 @@ impl App {
             origin,
             gateway: gateway.trim_end_matches('/').to_owned(),
             gateway_key,
+            restricted_gateway_key: None,
+            restricted_label: "Restricted".into(),
             dummy_hash: store::password_hash(&store::token())?,
             login_window: Mutex::new((now(), 0)),
             password_slots: Arc::new(Semaphore::new(2)),
             requests: Arc::new(Semaphore::new(64)),
             models,
         }))
+    }
+}
+
+impl App {
+    pub fn configure_restricted(
+        app: &mut Arc<Self>,
+        key: String,
+        label: String,
+    ) -> store::Result<()> {
+        if key.len() < 32 || key == app.gateway_key || label.is_empty() || label.len() > 80 {
+            return Err("invalid restricted gateway configuration".into());
+        }
+        let inner =
+            Arc::get_mut(app).ok_or("configure policies before sharing application state")?;
+        inner.restricted_gateway_key = Some(key);
+        inner.restricted_label = label;
+        Ok(())
     }
 }
 
@@ -115,7 +136,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/portal/logout", post(logout))
         .route("/portal/me", get(me))
         .route("/portal/keys", get(keys).post(create_key))
-        .route("/portal/keys/{id}", axum::routing::delete(revoke_key))
+        .route(
+            "/portal/keys/{id}",
+            axum::routing::delete(revoke_key).put(set_key_policy),
+        )
+        .route("/portal/policy", get(policy))
         .route("/portal/users", get(users).post(create_user))
         .route("/portal/users/{id}", axum::routing::delete(disable_user))
         .route("/v1/models", get(models))
@@ -345,8 +370,11 @@ async fn keys(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Json
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeyInput {
     name: String,
+    #[serde(default)]
+    restricted: bool,
 }
 
 async fn create_key(
@@ -355,14 +383,49 @@ async fn create_key(
     Json(input): Json<KeyInput>,
 ) -> ApiResult<Json<Value>> {
     let owner = user(&app, &headers).await?;
+    if input.restricted && app.restricted_gateway_key.is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let raw = app
         .store
         .lock()
         .await
-        .create_key(owner.id, &input.name)
+        .create_key_with_policy(owner.id, &input.name, input.restricted)
         .await
         .map_err(input_or_internal)?;
-    Ok(Json(json!({"key":raw,"expires_in_days":90})))
+    Ok(Json(
+        json!({"key":raw,"expires_in_days":90,"restricted":input.restricted}),
+    ))
+}
+
+async fn policy(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    user(&app, &headers).await?;
+    Ok(Json(
+        json!({"restricted_available":app.restricted_gateway_key.is_some(),"restricted_label":app.restricted_label}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PolicyInput {
+    restricted: bool,
+}
+async fn set_key_policy(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<PolicyInput>,
+) -> ApiResult<StatusCode> {
+    let owner = user(&app, &headers).await?;
+    if input.restricted && app.restricted_gateway_key.is_none() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    app.store
+        .lock()
+        .await
+        .set_key_policy(owner.id, &id, input.restricted)
+        .await
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn revoke_key(
@@ -467,15 +530,23 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
     let mut managed = false;
     let key = if let Some(raw) = credential(req.headers()) {
         if raw.starts_with("ai_") {
-            app.store
+            let (_, restricted) = app
+                .store
                 .lock()
                 .await
-                .authenticate(raw, true)
+                .authenticate_key(raw)
                 .await
                 .map_err(internal)?
                 .ok_or(StatusCode::UNAUTHORIZED)?;
             managed = true;
-            app.gateway_key.clone()
+            if restricted {
+                app.restricted_gateway_key
+                    .as_ref()
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
+                    .clone()
+            } else {
+                app.gateway_key.clone()
+            }
         } else {
             raw.to_owned()
         }

@@ -74,13 +74,20 @@ async fn main() -> store::Result<()> {
         .split(',')
         .map(|s| s.trim().to_owned())
         .collect();
-    let app = App::new(
+    let mut app = App::new(
         store,
         env::var("PORTAL_GATEWAY_KEY")?,
         env::var("PORTAL_ORIGIN")?,
         env::var("PORTAL_GATEWAY_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
         models,
     )?;
+    if let Ok(key) = env::var("PORTAL_RESTRICTED_GATEWAY_KEY") {
+        App::configure_restricted(
+            &mut app,
+            key,
+            env::var("PORTAL_RESTRICTED_LABEL").unwrap_or_else(|_| "Restricted".into()),
+        )?;
+    }
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("Model Portal is ready on its loopback listener.");
     axum::serve(listener, router(app))

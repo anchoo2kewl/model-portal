@@ -85,3 +85,20 @@ test('invalid JSON errors do not display response content',async()=>{
   await f.elements.get('key-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
   assert.match(f.elements.get('status').textContent,/unexpected response/);assert.doesNotMatch(f.elements.get('status').textContent,/privatevalue/);
 });
+
+
+test('key creation sends the issuer-selected stored policy',async()=>{
+  const f=await fixture();const previous=f.context.fetch;let sent;
+  f.context.fetch=async(path,options)=>{
+    if(path==='/portal/keys'&&options?.method==='POST') {
+      sent=JSON.parse(options.body);
+      return {ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify({key:'ai_synthetic_policy_test'})};
+    }
+    return previous(path,options);
+  };
+  f.context.document.getElementById('key-name').value='product';
+  f.context.document.getElementById('key-policy').value='restricted';
+  await f.elements.get('key-form').onsubmit({preventDefault(){},submitter:{disabled:false}});
+  assert.equal(sent.restricted,true);
+  assert.equal(sent.name,'product');
+});

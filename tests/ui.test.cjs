@@ -102,3 +102,14 @@ test('key creation sends the issuer-selected stored policy',async()=>{
   assert.equal(sent.restricted,true);
   assert.equal(sent.name,'product');
 });
+
+
+test('an unavailable restricted policy disables and resets the selector',async()=>{
+  const f=await fixture();const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/policy'?{ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify({restricted_available:false})}:previous(path,options);
+  f.context.document.getElementById('key-policy').value='restricted';
+  await vm.runInContext('enter()',f.context);
+  assert.equal(f.elements.get('key-policy').hidden,true);
+  assert.equal(f.elements.get('restricted-option').disabled,true);
+  assert.equal(f.elements.get('key-policy').value,'general');
+});

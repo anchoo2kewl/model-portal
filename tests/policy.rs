@@ -137,16 +137,42 @@ async fn application_policy_is_stored_and_cannot_be_overridden_by_request() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply["policy"], expected);
     }
-    let resource = format!("/portal/keys/{}", digest(&restricted_user_key));
-    send(
+    let (status, configured) = send(
         app.clone(),
-        "PUT",
-        &resource,
-        json!({"restricted":false}),
+        "GET",
+        "/portal/policy",
+        Value::Null,
         None,
-        Some(&other_cookie),
+        Some(&cookie),
     )
     .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(configured["restricted_available"], true);
+    let (status, created) = send(
+        app.clone(),
+        "POST",
+        "/portal/keys",
+        json!({"name":"created via api","restricted":true}),
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["restricted"], true);
+    let resource = format!("/portal/keys/{}", digest(&restricted_user_key));
+    assert_eq!(
+        send(
+            app.clone(),
+            "PUT",
+            &resource,
+            json!({"restricted":false}),
+            None,
+            Some(&other_cookie),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
     let (_, reply) = send(
         app.clone(),
         "POST",
@@ -280,4 +306,63 @@ async fn restricted_key_never_falls_back_to_general_backend() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn restricted_configuration_and_issuance_require_valid_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("setup.db");
+    let store = Store::open(path.to_str().unwrap()).await.unwrap();
+    store
+        .create_user(
+            "issuer@example.com",
+            &password_hash("synthetic-password-for-tests").unwrap(),
+            false,
+        )
+        .await
+        .unwrap();
+    let id = store.users().await.unwrap()[0].id;
+    let cookie = format!("__Host-ai_session={}", store.session(id).await.unwrap());
+    let general = token();
+    let mut app = App::new(
+        store,
+        general.clone(),
+        "https://portal.example".into(),
+        "http://127.0.0.1:9".into(),
+        vec!["model-a".into()],
+    )
+    .unwrap();
+    for (key, label) in [
+        ("short".into(), "Restricted".into()),
+        (general, "Restricted".into()),
+        (token(), "   ".into()),
+    ] {
+        assert!(App::configure_restricted(&mut app, key, label).is_err());
+    }
+    let (status, policy) = send(
+        app.clone(),
+        "GET",
+        "/portal/policy",
+        Value::Null,
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(policy["restricted_available"], false);
+    for (method, path, body) in [
+        (
+            "POST",
+            "/portal/keys",
+            json!({"name":"restricted","restricted":true}),
+        ),
+        ("PUT", "/portal/keys/missing", json!({"restricted":true})),
+    ] {
+        assert_eq!(
+            send(app.clone(), method, path, body, None, Some(&cookie))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
 }

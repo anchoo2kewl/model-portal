@@ -97,13 +97,13 @@ impl App {
         key: String,
         label: String,
     ) -> store::Result<()> {
-        if key.len() < 32 || key == app.gateway_key || label.is_empty() || label.len() > 80 {
+        if key.len() < 32 || key == app.gateway_key || label.trim().is_empty() || label.len() > 80 {
             return Err("invalid restricted gateway configuration".into());
         }
         let inner =
             Arc::get_mut(app).ok_or("configure policies before sharing application state")?;
         inner.restricted_gateway_key = Some(key);
-        inner.restricted_label = label;
+        inner.restricted_label = label.trim().to_owned();
         Ok(())
     }
 }
@@ -419,12 +419,16 @@ async fn set_key_policy(
     if input.restricted && app.restricted_gateway_key.is_none() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    app.store
+    let changed = app
+        .store
         .lock()
         .await
         .set_key_policy(owner.id, &id, input.restricted)
         .await
         .map_err(internal)?;
+    if !changed {
+        return Err(StatusCode::NOT_FOUND);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

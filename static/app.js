@@ -36,7 +36,7 @@ async function enter() {
   const models = await api('/v1/models'); $('model').replaceChildren();
   for (const model of models.data) { const option = document.createElement('option'); option.value = model.id; option.textContent = model.id; $('model').append(option); }
   const policy = await api('/portal/policy'); restrictedAvailable = !!policy.restricted_available; restrictedLabel = policy.restricted_label || 'Restricted';
-  $('restricted-option').hidden = !restrictedAvailable; $('restricted-option').textContent = restrictedLabel;
+  $('key-policy').hidden = !restrictedAvailable; $('restricted-option').disabled = !restrictedAvailable; if (!restrictedAvailable) $('key-policy').value = 'general'; $('restricted-option').hidden = !restrictedAvailable; $('restricted-option').textContent = restrictedLabel;
   $('base-url').textContent = `${location.origin}/v1`;
   await loadKeys(); if (me.admin) await loadUsers();
 }

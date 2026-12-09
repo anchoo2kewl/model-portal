@@ -233,14 +233,15 @@ impl Store {
         Ok(raw)
     }
 
-    pub async fn set_key_policy(&self, id: i64, hash: &str, restricted: bool) -> Result<()> {
-        self.connection
+    pub async fn set_key_policy(&self, id: i64, hash: &str, restricted: bool) -> Result<bool> {
+        let changed = self
+            .connection
             .execute(
                 "UPDATE api_keys SET restricted=?1 WHERE user_id=?2 AND hash=?3",
                 turso::params![i64::from(restricted), id, hash],
             )
             .await?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub async fn revoke(&self, id: i64, hash: &str) -> Result<()> {

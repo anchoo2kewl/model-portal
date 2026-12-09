@@ -14,15 +14,18 @@ hex = "0.4"
 http-body = "1"
 http-body-util = "0.1"
 rand = "0.9"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream", "form"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+webauthn-rs = { version = "=0.6.2", default-features = false }
+uuid = { version = "1", features = ["v4"] }
 turso = { version = "=0.8.4", default-features = false }
 
 [dev-dependencies]
+webauthn-authenticator-rs = { version = "=0.6.2", default-features = false, features = ["softpasskey"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

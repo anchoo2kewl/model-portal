@@ -1,3 +1,4 @@
+pub mod security;
 pub mod store;
 
 use std::{
@@ -27,6 +28,7 @@ type ApiResult<T> = Result<T, StatusCode>;
 const COOKIE: &str = "__Host-ai_session";
 
 pub struct App {
+    security: security::Security,
     pub store: Mutex<Store>,
     client: reqwest::Client,
     origin: String,
@@ -69,7 +71,9 @@ impl App {
         {
             return Err("gateway must be an operator-owned loopback HTTP URL".into());
         }
+        let security = security::Security::new(&origin)?;
         Ok(Arc::new(Self {
+            security,
             store: Mutex::new(store),
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -110,6 +114,7 @@ impl App {
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
+        .merge(security::routes())
         .route(
             "/",
             get(|| async { Html(include_str!("../static/index.html")) }),
@@ -332,25 +337,22 @@ async fn login(State(app): State<Arc<App>>, Json(input): Json<Login>) -> ApiResu
     })
     .await
     .map_err(internal)?;
-    let (id, _) = found.filter(|_| valid).ok_or(StatusCode::UNAUTHORIZED)?;
-    let raw = app.store.lock().await.session(id).await.map_err(internal)?;
-    let cookie =
-        format!("{COOKIE}={raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=28800");
-    Ok(([("set-cookie", cookie)], Json(json!({"ok":true}))).into_response())
+    let (id, hash) = found.filter(|_| valid).ok_or(StatusCode::UNAUTHORIZED)?;
+    security::password_login(&app, id, &hash).await
 }
 
 async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Response> {
+    app.security.cancel(&headers).await;
     if let Some(raw) = session(&headers) {
         app.store.lock().await.logout(raw).await.map_err(internal)?;
     }
-    Ok((
-        [(
-            "set-cookie",
+    Ok(security::with_cookies(
+        vec![
             format!("{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"),
-        )],
+            "__Host-portal_preauth=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0".into(),
+        ],
         StatusCode::NO_CONTENT,
-    )
-        .into_response())
+    ))
 }
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Json<User>> {
@@ -382,14 +384,11 @@ async fn create_key(
     headers: HeaderMap,
     Json(input): Json<KeyInput>,
 ) -> ApiResult<Json<Value>> {
-    let owner = user(&app, &headers).await?;
+    let (store, owner) = security::account_store(&app, &headers).await?;
     if input.restricted && app.restricted_gateway_key.is_none() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let raw = app
-        .store
-        .lock()
-        .await
+    let raw = store
         .create_key_with_policy(owner.id, &input.name, input.restricted)
         .await
         .map_err(input_or_internal)?;
@@ -415,14 +414,11 @@ async fn set_key_policy(
     Path(id): Path<String>,
     Json(input): Json<PolicyInput>,
 ) -> ApiResult<StatusCode> {
-    let owner = user(&app, &headers).await?;
+    let (store, owner) = security::account_store(&app, &headers).await?;
     if input.restricted && app.restricted_gateway_key.is_none() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let changed = app
-        .store
-        .lock()
-        .await
+    let changed = store
         .set_key_policy(owner.id, &id, input.restricted)
         .await
         .map_err(internal)?;
@@ -437,13 +433,8 @@ async fn revoke_key(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let owner = user(&app, &headers).await?;
-    app.store
-        .lock()
-        .await
-        .revoke(owner.id, &id)
-        .await
-        .map_err(internal)?;
+    let (store, owner) = security::account_store(&app, &headers).await?;
+    store.revoke(owner.id, &id).await.map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -452,6 +443,17 @@ async fn admin(app: &App, headers: &HeaderMap) -> ApiResult<()> {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(())
+}
+
+async fn admin_store<'a>(
+    app: &'a App,
+    headers: &HeaderMap,
+) -> ApiResult<tokio::sync::MutexGuard<'a, Store>> {
+    let (store, owner) = security::account_store(app, headers).await?;
+    if !owner.admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(store)
 }
 
 async fn users(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Json<Value>> {
@@ -472,7 +474,7 @@ async fn create_user(
     headers: HeaderMap,
     Json(input): Json<UserInput>,
 ) -> ApiResult<StatusCode> {
-    admin(&app, &headers).await?;
+    drop(admin_store(&app, &headers).await?);
     let permit = app
         .password_slots
         .clone()
@@ -485,9 +487,8 @@ async fn create_user(
     .await
     .map_err(internal)?
     .map_err(input_or_internal)?;
-    app.store
-        .lock()
-        .await
+    admin_store(&app, &headers)
+        .await?
         .create_user(&input.email, &hash, false)
         .await
         .map_err(input_or_internal)?;
@@ -499,8 +500,11 @@ async fn disable_user(
     headers: HeaderMap,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    admin(&app, &headers).await?;
-    app.store.lock().await.disable(id).await.map_err(internal)?;
+    admin_store(&app, &headers)
+        .await?
+        .disable(id)
+        .await
+        .map_err(internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1,3 +1,5 @@
+mod security;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::{
@@ -96,6 +98,7 @@ impl Store {
                 )
                 .await?;
         }
+        security::migrate(&connection).await?;
         Ok(Self {
             _database: database,
             connection,
@@ -154,8 +157,8 @@ impl Store {
             .await?;
         self.connection
             .execute(
-                "INSERT INTO sessions VALUES(?1,?2,?3)",
-                turso::params![digest(&raw), id, now() + 28800],
+                "INSERT INTO sessions(hash,user_id,expires,password_epoch,password_verified_at) SELECT ?1,id,?3,password_epoch,?4 FROM users WHERE id=?2 AND disabled=0",
+                turso::params![digest(&raw), id, now() + 28800, now()],
             )
             .await?;
         Ok(raw)
@@ -165,7 +168,7 @@ impl Store {
         if api {
             return Ok(self.authenticate_key(raw).await?.map(|(user, _)| user));
         }
-        let sql = "SELECT u.id,u.email,u.admin,u.disabled FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.hash=?1 AND s.expires>?2 AND u.disabled=0";
+        let sql = "SELECT u.id,u.email,u.admin,u.disabled FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.hash=?1 AND s.expires>?2 AND u.disabled=0 AND s.password_epoch=u.password_epoch AND (NOT EXISTS(SELECT 1 FROM passkeys p WHERE p.user_id=u.id) OR s.mfa_verified_at>0)";
         let mut rows = self
             .connection
             .query(sql, turso::params![digest(raw), now()])

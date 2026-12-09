@@ -88,16 +88,42 @@ async fn main() -> store::Result<()> {
             env::var("PORTAL_RESTRICTED_LABEL").unwrap_or_else(|_| "Restricted".into()),
         )?;
     }
+    let mail_region = env::var("PORTAL_MAILGUN_REGION").unwrap_or_else(|_| "us".into());
+    if !matches!(mail_region.as_str(), "us" | "eu") {
+        return Err("mail region must be us or eu".into());
+    }
+    let mailer = match env::var("PORTAL_MAILGUN_KEY") {
+        Ok(key) => Some(std::sync::Arc::new(model_portal::security::Mailgun::new(
+            key,
+            env::var("PORTAL_MAILGUN_DOMAIN")?,
+            env::var("PORTAL_MAIL_FROM")?,
+            mail_region == "eu",
+        )?)
+            as std::sync::Arc<dyn model_portal::security::ResetMailer>),
+        Err(_) => None,
+    };
+    App::configure_security(
+        &mut app,
+        model_portal::security::Branding {
+            name: env::var("PORTAL_BRAND_NAME").unwrap_or_else(|_| "Model Portal".into()),
+            tagline: env::var("PORTAL_BRAND_TAGLINE")
+                .unwrap_or_else(|_| "One workspace for your models.".into()),
+        },
+        mailer,
+    )?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     eprintln!("Model Portal is ready on its loopback listener.");
-    axum::serve(listener, router(app))
-        .with_graceful_shutdown(async {
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("install SIGTERM handler");
-            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
-        })
-        .await?;
+    axum::serve(
+        listener,
+        router(app).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("install SIGTERM handler");
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+    })
+    .await?;
     drop(lock);
     Ok(())
 }

@@ -96,3 +96,60 @@ and independent model authorization. It does not provide public registration,
 email delivery, distributed replicas, or model hosting.
 
 MIT license. Copyright 2026 anchoo2kewl.
+
+### Account security
+
+Accounts have no public sign-up. An administrator creates each account. Users can
+change their password in **Account security**. A password change signs out all
+browsers and leaves API keys active.
+
+Users can add passkeys after they verify their current password. Subsequent
+sign-ins require both the password and a passkey with device user verification.
+Account and API key changes require a password sign-in within five minutes, plus
+passkey verification when enrolled. Sign in again when this period expires.
+Adding the first passkey invalidates old password-only sessions. Add a second
+passkey for recovery. Users cannot remove their last passkey. Password reset does
+not remove passkeys; an operator must handle lost-factor recovery through the
+private database on the stopped server. Back up the private database first.
+
+`PORTAL_ORIGIN` determines the exact WebAuthn origin and RP hostname. Keep that
+hostname stable after passkeys are enrolled. Keep a single server process; pending
+ceremonies live in bounded server memory for five minutes. A restart requires
+users to restart any incomplete passkey operation. Credentials persist in the
+private database. The service stores public credentials, never passkey private
+keys.
+
+Optional backend configuration:
+
+| Variable | Purpose |
+| --- | --- |
+| `PORTAL_BRAND_NAME` | Display name; defaults to Model Portal |
+| `PORTAL_BRAND_TAGLINE` | Plain text landing page description |
+| `PORTAL_MAILGUN_KEY` | Backend mail credential; enables email password reset |
+| `PORTAL_MAILGUN_DOMAIN` | Verified mail domain, for example `mail.example.com` |
+| `PORTAL_MAIL_FROM` | Plain sender mailbox, for example `workspace@example.com` |
+| `PORTAL_MAILGUN_REGION` | `us` (default) or `eu` |
+
+Supply mail credentials through private backend configuration. Do not add them to
+frontend assets, commands, source control, or logs. Use a domain-scoped mail key
+when available. The service sends plain text reset links through Mailgun with
+tracking disabled. It never sends mail when the mail credential is absent.
+
+The public reset form gives the same response for unknown, disabled, rate-
+limited, and eligible accounts. Links use the configured origin, expire after 15
+minutes, and work once. The token is hashed in the database. The browser removes
+the token fragment from its address bar. Reset signs out all browsers and
+preserves API keys and passkeys. It does not sign the user in. Eligible-account
+email, peer IP, and global quotas restrict reset mail abuse. Unknown accounts do
+not consume those quotas. Two mail worker slots bound concurrent delivery.
+Excess requests consume no quota. Generic server errors identify lookup, token,
+and mail delivery failures without account or token details. The peer address
+comes from the network connection; forwarded headers do not override it. A
+loopback reverse proxy shares one conservative IP quota across clients.
+Configure edge request rate limits before the proxy for anonymous request abuse
+control; never log reset request bodies or full email content.
+
+Tests use synthetic accounts, an in-memory mail stub, and a software authenticator
+that creates real signatures and simulates device user verification. They do not
+send email or certify physical device compatibility. Test a real passkey on your
+HTTPS deployment before enforcing it for additional accounts.

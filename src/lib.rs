@@ -1,3 +1,4 @@
+mod chats;
 pub mod security;
 pub mod store;
 
@@ -115,9 +116,19 @@ impl App {
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .merge(security::routes())
+        .merge(chats::routes())
         .route(
             "/",
             get(|| async { Html(include_str!("../static/index.html")) }),
+        )
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../static/favicon.svg"),
+                )
+            }),
         )
         .route(
             "/app.css",

@@ -1,3 +1,4 @@
+mod chats;
 mod security;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -99,6 +100,7 @@ impl Store {
                 .await?;
         }
         security::migrate(&connection).await?;
+        chats::migrate(&connection).await?;
         Ok(Self {
             _database: database,
             connection,

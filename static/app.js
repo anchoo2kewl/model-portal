@@ -1,6 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-let history = [], controller = null, signedIn = false, epoch = 0;
+let history = [], controller = null, signedIn = false, epoch = 0, chatId = null, chatView = 0, chatLoad = 0, searchTimer = null, unsaved = [];
 let restrictedAvailable = false, restrictedLabel = 'Restricted';
 let loginTask = null, loginCancelling = false;
 let passkeyController = null, resetToken = null;
@@ -25,8 +25,8 @@ async function api(path, method = 'GET', body) {
   return result;
 }
 function signOut() {
-  epoch += 1; passkeyController?.abort(); signedIn = false; controller?.abort(); controller = null; history = []; $('messages').replaceChildren();
-  for (const id of ['prompt', 'key-name', 'user-email', 'user-password', 'classify-state', 'email', 'password', 'current-password', 'new-password', 'passkey-password', 'passkey-name']) $(id).value = '';
+  epoch += 1; passkeyController?.abort(); signedIn = false; controller?.abort(); controller = null; history = []; chatId = null; chatView += 1; chatLoad += 1; unsaved = []; clearTimeout(searchTimer); $('messages').replaceChildren(); $('chat-list').replaceChildren();
+  for (const id of ['chat-search', 'prompt', 'key-name', 'user-email', 'user-password', 'classify-state', 'email', 'password', 'current-password', 'new-password', 'passkey-password', 'passkey-name']) $(id).value = '';
   $('classify-result').textContent = ''; $('identity').textContent = ''; $('send').disabled = false; $('stop').hidden = true;
   $('key-value').value = ''; $('new-key').hidden = true; $('key-policy').value = 'general'; $('password').value = ''; $('user-password').value = '';
   $('workspace').hidden = true; $('logout').hidden = true; $('landing').hidden = false;
@@ -43,7 +43,7 @@ async function enter() {
   const policy = await api('/portal/policy'); restrictedAvailable = !!policy.restricted_available; restrictedLabel = policy.restricted_label || 'Restricted';
   $('key-policy').hidden = !restrictedAvailable; $('restricted-option').disabled = !restrictedAvailable; if (!restrictedAvailable) $('key-policy').value = 'general'; $('restricted-option').hidden = !restrictedAvailable; $('restricted-option').textContent = restrictedLabel;
   $('base-url').textContent = `${location.origin}/v1`;
-  await loadKeys(); await loadSecurity(); if (me.admin) await loadUsers();
+  await loadChats(); await loadKeys(); await loadSecurity(); if (me.admin) await loadUsers();
 }
 $('open-login').onclick = () => { $('login-dialog').showModal(); $('email').focus(); };
 $('close-login').onclick = async () => { if (await cancelLogin()) $('login-dialog').close(); };
@@ -73,14 +73,60 @@ for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => {
   for (const button of document.querySelectorAll('.tab')) button.classList.toggle('active', button === tab);
   $('new-key').hidden = true; $('key-value').value = '';
 };
-function message(role, text) {
+function message(role, text, model) {
   const article = document.createElement('article'); article.className = `message ${role}`;
-  const label = document.createElement('div'); label.className = 'message-label'; label.textContent = role === 'user' ? 'YOU' : $('model').value;
+  const label = document.createElement('div'); label.className = 'message-label'; label.textContent = role === 'user' ? 'YOU' : model || $('model').value;
   const content = document.createElement('div'); content.className = 'message-text'; content.textContent = text;
   article.append(label, content); $('messages').append(article); $('messages').scrollTop = $('messages').scrollHeight;
   return content;
 }
-$('clear').onclick = () => { controller?.abort(); history = []; $('messages').replaceChildren(); $('prompt').focus(); };
+function resetChat() { controller?.abort(); controller = null; $('send').disabled = false; $('stop').hidden = true; chatView += 1; chatId = null; history = []; unsaved = []; $('messages').replaceChildren(); markActiveChat(); showChats(false); }
+function showChats(open) { $('chat-layout').classList.toggle('open', open); $('toggle-chats').ariaExpanded = String(open); }
+function markActiveChat() { for (const item of document.querySelectorAll('.chat-item')) item.classList.toggle('active', item.dataset.id === chatId); }
+$('clear').onclick = () => { resetChat(); $('prompt').focus(); };
+$('chat-search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadChats().catch(error => { if (error.name !== 'AbortError') say(error.message); }), 250); };
+$('toggle-chats').onclick = () => showChats($('toggle-chats').ariaExpanded !== 'true');
+function chatGroup(updated, now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() / 1000;
+  return updated >= today ? 'Today' : updated >= today - 86400 ? 'Yesterday' : updated >= today - 7 * 86400 ? 'Previous 7 days' : 'Older';
+}
+function chatButton(className, text, onClick) { const button = document.createElement('button'); button.type = 'button'; button.className = className; button.textContent = text; button.onclick = onClick; return button; }
+async function loadChats() {
+  const query = $('chat-search').value.trim(), load = ++chatLoad;
+  const chats = await api(query ? `/portal/chats?q=${encodeURIComponent(query)}` : '/portal/chats');
+  if (load !== chatLoad) return;
+  $('chat-list').replaceChildren(); let group = null;
+  if (!chats.length) $('chat-list').textContent = query ? 'No chats match your search.' : 'No saved chats yet.';
+  for (const chat of chats) {
+    const name = chatGroup(chat.updated);
+    if (name !== group) { group = name; const heading = document.createElement('h3'); heading.className = 'chat-group'; heading.textContent = name; $('chat-list').append(heading); }
+    const item = document.createElement('div'); item.className = 'chat-item'; item.dataset.id = chat.id; item.classList.toggle('active', chat.id === chatId);
+    const path = `/portal/chats/${encodeURIComponent(chat.id)}`;
+    const open = chatButton('chat-open', chat.title, () => openChat(chat.id)); open.title = chat.title;
+    if (chat.snippet) { const snippet = document.createElement('small'); snippet.className = 'chat-snippet'; snippet.textContent = chat.snippet; open.append(snippet); }
+    const rename = chatButton('subtle', 'Rename', async () => {
+      const title = globalThis.prompt('Rename this chat', chat.title); if (title === null) return;
+      try { await api(path, 'PUT', { title }); await loadChats(); } catch (error) { say(error.message); }
+    });
+    const remove = chatButton('subtle', 'Delete', async () => {
+      if (!confirm('Delete this chat? You cannot undo this.')) return;
+      try { await api(path, 'DELETE'); if (chat.id === chatId) resetChat(); await loadChats(); say('Chat deleted.'); } catch (error) { say(error.message); }
+    });
+    item.append(open, rename, remove); $('chat-list').append(item);
+  }
+}
+async function openChat(id) {
+  resetChat(); const view = chatView;
+  try {
+    const chat = await api(`/portal/chats/${encodeURIComponent(id)}`);
+    if (view !== chatView) return;
+    chatId = chat.id; history = chat.messages.map(({ role, content }) => ({ role, content }));
+    for (const saved of chat.messages) message(saved.role, saved.content, saved.model);
+    const last = chat.messages.at(-1)?.model;
+    if (Array.from($('model').options || []).some(option => option.value === last)) $('model').value = last;
+    markActiveChat();
+  } catch (error) { if (error.name !== 'AbortError') say(error.message); }
+}
 $('model').onchange = () => { $('clear').click(); };
 $('stop').onclick = () => controller?.abort();
 $('chat-form').onsubmit = async (event) => {
@@ -88,33 +134,51 @@ $('chat-form').onsubmit = async (event) => {
   const content = $('prompt').value.trim(); if (!content) return;
   if (history.length === 0) $('messages').replaceChildren();
   message('user', content); $('prompt').value = ''; const output = message('assistant', 'Thinking…');
-  const messages = [...history, { role: 'user', content }], generation = epoch;
+  // A new view makes a slower openChat() response stale.
+  const messages = [...history, { role: 'user', content }], generation = epoch, view = ++chatView, model = $('model').value;
   const requestController = new AbortController(); controller = requestController; $('send').disabled = true; $('stop').hidden = false;
   try {
     const response = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: requestController.signal,
-      body: JSON.stringify({ model: $('model').value, messages, stream: true, max_tokens: 2048 }) });
+      body: JSON.stringify({ model, messages, stream: true, max_tokens: 2048 }) });
     if (generation !== epoch) throw new DOMException('Session changed.', 'AbortError');
     if (!response.ok) throw new Error(response.status === 429 ? 'The model is busy. Please try again shortly.' : response.status === 401 ? 'Your session expired. Sign in again.' : 'The model is unavailable. Please try again.');
-    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '', answer = '';
+    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '', answer = '', finished = false;
     while (true) {
       const { done, value } = await reader.read();
       if (generation !== epoch) { await reader.cancel(); throw new DOMException('Session changed.', 'AbortError'); }
       buffer += decoder.decode(value, { stream: !done });
       const lines = buffer.split('\n'); buffer = done ? '' : lines.pop();
       for (const line of lines) {
+        if (line.trim() === 'data: [DONE]') finished = true;
         if (!line.startsWith('data: ') || line.trim() === 'data: [DONE]') continue;
         const event = JSON.parse(line.slice(6));
         if (event.error) throw new Error('The model could not complete this response.');
+        if (event.choices?.[0]?.finish_reason) finished = true;
         answer += event.choices?.[0]?.delta?.content || ''; output.textContent = answer || 'Thinking…';
       }
       $('messages').scrollTop = $('messages').scrollHeight;
       if (done) break;
     }
     if (!answer) throw new Error('The model returned no text.');
+    if (view !== chatView) throw new DOMException('Chat changed.', 'AbortError');
+    // An interrupted answer stays on screen but is neither context nor saved.
+    if (!finished) { say('The response was interrupted and was not saved.'); return; }
     history = [...messages, { role: 'assistant', content: answer }];
+    // Keep Send disabled so the next message waits for the chat id.
+    unsaved.push({ model, prompt: content, answer });
+    try { await saveUnsaved(view); if (view === chatView) await loadChats(); }
+    catch (error) { if (error.name !== 'AbortError' && view === chatView) say(`This chat was not saved. ${error.message}`); }
   } catch (error) { output.textContent = error.name === 'AbortError' ? 'Response stopped.' : error.message; }
   finally { if (controller === requestController) { controller = null; $('send').disabled = false; $('stop').hidden = true; } }
 };
+// Failed saves stay in order and go out before the next exchange, so the server keeps the whole chat.
+async function saveUnsaved(view) {
+  while (unsaved.length && view === chatView) {
+    const saved = await api(chatId ? `/portal/chats/${encodeURIComponent(chatId)}` : '/portal/chats', 'POST', unsaved[0]);
+    if (view !== chatView) return;
+    chatId = saved.id; unsaved.shift();
+  }
+}
 function row(title, detail, action, onClick) {
   const item = document.createElement('div'); item.className = 'row';
   const text = document.createElement('div'); text.className = 'row-detail'; text.textContent = title;
@@ -243,7 +307,10 @@ if (location.hash?.startsWith('#reset=')) {
   resetToken = location.hash.slice(7); globalThis.history.replaceState(null,'',location.pathname);
   if (/^[a-f0-9]{64}$/.test(resetToken)) $('reset-dialog').showModal(); else resetToken = null;
 }
-api('/portal/config').then(config => {
+fetch('/portal/config', {credentials:'omit'}).then(response => {
+  if (!response.ok) throw new Error('Workspace configuration unavailable.');
+  return response.json();
+}).then(config => {
   if (config.brand?.name) { $('brand-name').textContent = config.brand.name; document.title = config.brand.name; }
   if (config.brand?.tagline) $('brand-tagline').textContent = config.brand.tagline;
   $('forgot-password').hidden = !config.password_reset;

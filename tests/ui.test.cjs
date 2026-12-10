@@ -2,10 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const browserEvents = {window:{dispatchEvent(){}}, Event, CustomEvent};
 function element() { return { value:'', textContent:'', hidden:false, disabled:false, dataset:{}, append(){}, replaceChildren(){}, focus(){}, classList:{toggle(){}}, showModal(){this.open=true;}, close(){this.open=false;} }; }
 async function fixture(options = {}) {
   const elements = new Map(); let resolveKey;
-  const context = vm.createContext({
+  const context = vm.createContext({...browserEvents,
     document: {getElementById(id) {if(!elements.has(id)) elements.set(id,element()); return elements.get(id);},querySelectorAll(){return [];},createElement:element},
     location:{origin:'https://portal.example'},setTimeout(){},clearTimeout(){},DOMException,AbortController,TextDecoder,
     fetch: async (path) => {
@@ -183,7 +184,7 @@ test('failed sign-in assertion has a passkey-specific error',async()=>{
 });
 test('an immediate initial sign-out runs after passkey state is initialized',async()=>{
   const source=fs.readFileSync('static/app.js','utf8');const end=source.indexOf('async function enter()');
-  const elements=new Map();const context=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},querySelectorAll(){return [];}},setTimeout(){},clearTimeout(){}});
+  const elements=new Map();const context=vm.createContext({...browserEvents,document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},querySelectorAll(){return [];}},setTimeout(){},clearTimeout(){}});
   vm.runInContext(source.slice(0,end)+'\nsignOut();',context);
   assert.equal(vm.runInContext('signedIn',context),false);
 });

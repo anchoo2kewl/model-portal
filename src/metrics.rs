@@ -705,7 +705,7 @@ mod tests {
     #[tokio::test]
     async fn status_splits_and_native_generation_timing_are_measured() {
         let metrics = Metrics::open(":memory:").await.unwrap();
-        let payload = r#"{"choices":[{"message":{"content":"Synthetic"}}],"usage":{"prompt_tokens":10,"completion_tokens":200},"timings":{"predicted_n":200,"predicted_ms":2000.0,"predicted_per_second":100.0}}"#;
+        let payload = r#"{"choices":[{"message":{"content":"Synthetic"}}],"usage":{"prompt_tokens":10,"completion_tokens":200},"timings":{"predicted_n":200,"predicted_ms":2000.0,"predicted_per_second":90.0}}"#;
         to_bytes(
             capture(&metrics).response(200, false, Body::from(payload)),
             4096,
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(summary["rejected"], 1);
         assert_eq!(summary["service_errors"], 1);
         assert_eq!(summary["decode_count"], 1);
-        assert_eq!(summary["decode_rate_ms"], 200000.0);
+        assert_eq!(summary["decode_rate_ms"], 180000.0);
         assert_eq!(summary["decode_ms"], 2000.0);
         assert_eq!(data["series_interval_seconds"], 3600);
         assert_eq!(data["series"][0]["metrics"]["rejected"], 1);

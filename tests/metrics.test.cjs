@@ -1,12 +1,12 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {aggregate,rate,percentileBound}=require('../static/metrics.js');
+const {aggregate,rate,percentileBound,generationRate}=require('../static/metrics.js');
 test('weighted generation rate excludes request overhead and absent timings',()=>{
  assert.equal(rate(200,2000),100);
  assert.equal(rate(0,0),null);
- const points=aggregate([{day:3600,operation:'chat',metrics:{count:1,decode_tokens:200,decode_ms:2000,decode_count:1}},{day:3600,operation:'chat',metrics:{count:1,decode_tokens:100,decode_ms:2000,decode_count:1}},{day:0,operation:'classifier',metrics:{count:1}},{day:3600,operation:'application_chat',metrics:{count:100}}]);
+ const points=aggregate([{day:3600,operation:'chat',metrics:{count:1,decode_rate_ms:200000,decode_ms:2000,decode_count:1}},{day:3600,operation:'chat',metrics:{count:1,decode_rate_ms:100000,decode_ms:2000,decode_count:1}},{day:0,operation:'classifier',metrics:{count:1}},{day:3600,operation:'application_chat',metrics:{count:100}}]);
  assert.deepEqual(points.map(p=>p.count),[1,2]);
- assert.equal(rate(points[1].decode_tokens,points[1].decode_ms),75);
+ assert.equal(generationRate(points[1]),75);
  assert.equal(points[1].decode_count,2);
 });
 test('4xx rejections remain separate from service failures and application traces',()=>{

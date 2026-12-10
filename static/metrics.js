@@ -4,7 +4,7 @@
     const times = new Map();
     for (const row of rows) {
       if (row.operation.startsWith('application_')) continue;
-      const point = times.get(row.day) || {at: row.day, count: 0, duration_ms: 0, first_content_ms: 0, first_content_count: 0, errors: 0, classified: 0, rejected: 0, service_errors: 0, decode_tokens: 0, decode_ms: 0, decode_count: 0, output_tokens: 0, generation_tokens: 0, generation_ms: 0, aborted: 0, latency_buckets: Array(10).fill(0)};
+      const point = times.get(row.day) || {at: row.day, count: 0, duration_ms: 0, first_content_ms: 0, first_content_count: 0, errors: 0, classified: 0, rejected: 0, service_errors: 0, decode_rate_ms: 0, decode_ms: 0, decode_count: 0, output_tokens: 0, generation_tokens: 0, generation_ms: 0, aborted: 0, latency_buckets: Array(10).fill(0)};
       for (const key of Object.keys(point)) if (key !== 'at' && key !== 'latency_buckets') point[key] += Number(row.metrics[key] || 0);
       (row.metrics.latency_buckets || []).forEach((n, i) => { point.latency_buckets[i] += n; });
       times.set(row.day, point);
@@ -18,7 +18,8 @@
     for (let i = 0; i < histogram.length; i++) { count += histogram[i]; if (count >= Math.ceil(total * .95)) return bounds[i] ?? 60000; }
     return null;
   }
-  if (typeof module !== 'undefined') module.exports = {aggregate, rate, percentileBound};
+  function generationRate(point) { return point.decode_ms > 0 ? point.decode_rate_ms / point.decode_ms : null; }
+  if (typeof module !== 'undefined') module.exports = {aggregate, rate, percentileBound, generationRate};
   if (typeof document === 'undefined') return;
   function lineChart(target, points, series, format, interval) {
     const host = node(target); host.replaceChildren();
@@ -100,7 +101,7 @@
       }
       const classified = data.summaries.filter((row) => !row.operation.startsWith('application_')).reduce((sum, row) => sum + (row.metrics.classified || 0), 0);
       const summed = (name) => data.summaries.filter((row) => !row.operation.startsWith('application_')).reduce((sum, row) => sum + Number(row.metrics[name] || 0), 0);
-      const decodeRate = rate(summed('decode_tokens'), summed('decode_ms'));
+      const decodeRate = generationRate({decode_rate_ms:summed('decode_rate_ms'),decode_ms:summed('decode_ms')});
       const cards = [ ['Requests', number(total.count)], ['Average response', total.count ? seconds(total.duration_ms / total.count) : '—'], ['P95 response (bucket)', percentile(histogram, data.latency_upper_bounds_ms, .95)], ['First content', total.first_content_count ? seconds(total.first_content_ms / total.first_content_count) : '—'], ['Service failure rate · 5xx / upstream', total.count && classified === total.count ? `${number(summed('service_errors') / total.count * 100)}%` : 'Unknown'], ['Rejected requests · 4xx', `${number(summed('rejected'))} / ${number(classified)} classified`], ['Non-success responses · all types', total.count ? `${number(total.errors / total.count * 100)}%` : '—'], ['Avg generation tokens/sec · server reported', decodeRate === null ? 'Unknown' : number(decodeRate)], ['Generation timing coverage', `${number(summed('decode_count'))} / ${number(total.count)} requests`], ['Reported output tokens', number(total.output_tokens)] ];
       node('metrics-cards').replaceChildren(...cards.map(([label, value]) => { const card = document.createElement('article'); const title = document.createElement('p'); title.textContent = label; const content = document.createElement('strong'); content.textContent = value; card.append(title, content); return card; }));
       const points = aggregate(data.series || data.summaries), interval = data.series_interval_seconds || 86400;
@@ -109,7 +110,7 @@
       chart('metrics-latency', [{label:'Average',value:p=>p.count?p.duration_ms/p.count:null}], seconds);
       chart('metrics-first', [{label:'First content',value:p=>p.first_content_count?p.first_content_ms/p.first_content_count:null}], seconds);
       chart('metrics-errors', [{label:'Service failures',value:p=>p.classified===p.count?p.service_errors/p.count*100:null},{label:'4xx rejections',value:p=>p.classified===p.count?p.rejected/p.count*100:null}], value=>`${number(value)}%`);
-      chart('metrics-throughput', [{label:'Model generation',value:p=>rate(p.decode_tokens,p.decode_ms)},{label:'End to end',value:p=>rate(p.generation_tokens,p.generation_ms)}], number);
+      chart('metrics-throughput', [{label:'Model generation',value:p=>generationRate(p)},{label:'End to end',value:p=>rate(p.generation_tokens,p.generation_ms)}], number);
       chart('metrics-tokens', [{label:'Output tokens',value:p=>p.output_tokens}], number);
       chart('metrics-aborted', [{label:'Aborted responses',value:p=>p.aborted}], number);
       chart('metrics-p95', [{label:'P95 upper bucket',value:p=>percentileBound(p.latency_buckets,data.latency_upper_bounds_ms)}], value=>value>=60000?'≥60 s':seconds(value));

@@ -79,7 +79,7 @@ pub struct Record {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Decode {
-    tokens: u64,
+    per_second: f64,
     ms: f64,
 }
 
@@ -95,7 +95,7 @@ struct Summary {
     #[serde(default)]
     service_errors: u64,
     #[serde(default)]
-    decode_tokens: u64,
+    decode_rate_ms: f64,
     #[serde(default)]
     decode_ms: f64,
     #[serde(default)]
@@ -128,7 +128,7 @@ impl Summary {
             && !record.aborted
             && let Some(decode) = &record.decode
         {
-            self.decode_tokens += decode.tokens;
+            self.decode_rate_ms += decode.per_second * decode.ms;
             self.decode_ms += decode.ms;
             self.decode_count += 1;
         }
@@ -538,17 +538,21 @@ impl Capture {
                 .get_or_insert(self.start.elapsed().as_millis() as u64);
         }
         if let Some(timing) = value.get("timings")
-            && let (Some(tokens), Some(ms)) = (
+            && let (Some(tokens), Some(ms), Some(per_second)) = (
                 timing.get("predicted_n").and_then(Value::as_u64),
                 timing.get("predicted_ms").and_then(Value::as_f64),
+                timing.get("predicted_per_second").and_then(Value::as_f64),
             )
             && tokens > 0
             && tokens <= 1_000_000
             && ms.is_finite()
             && ms > 0.0
             && ms <= 86_400_000.0
+            && per_second.is_finite()
+            && per_second > 0.0
+            && per_second <= 1_000_000.0
         {
-            record.decode = Some(Decode { tokens, ms });
+            record.decode = Some(Decode { per_second, ms });
         }
         if let Some(usage) = value
             .get("usage")
@@ -701,7 +705,7 @@ mod tests {
     #[tokio::test]
     async fn status_splits_and_native_generation_timing_are_measured() {
         let metrics = Metrics::open(":memory:").await.unwrap();
-        let payload = r#"{"choices":[{"message":{"content":"Synthetic"}}],"usage":{"prompt_tokens":10,"completion_tokens":200},"timings":{"predicted_n":200,"predicted_ms":2000.0}}"#;
+        let payload = r#"{"choices":[{"message":{"content":"Synthetic"}}],"usage":{"prompt_tokens":10,"completion_tokens":200},"timings":{"predicted_n":200,"predicted_ms":2000.0,"predicted_per_second":100.0}}"#;
         to_bytes(
             capture(&metrics).response(200, false, Body::from(payload)),
             4096,
@@ -728,7 +732,7 @@ mod tests {
         assert_eq!(summary["rejected"], 1);
         assert_eq!(summary["service_errors"], 1);
         assert_eq!(summary["decode_count"], 1);
-        assert_eq!(summary["decode_tokens"], 200);
+        assert_eq!(summary["decode_rate_ms"], 200000.0);
         assert_eq!(summary["decode_ms"], 2000.0);
         assert_eq!(data["series_interval_seconds"], 3600);
         assert_eq!(data["series"][0]["metrics"]["rejected"], 1);
@@ -781,7 +785,7 @@ mod tests {
             let metrics = Metrics::disabled();
             let mut capture = capture(&metrics);
             capture.parse(
-                json!({"timings":{"predicted_n":tokens,"predicted_ms":ms}})
+                json!({"timings":{"predicted_n":tokens,"predicted_ms":ms,"predicted_per_second":100.0}})
                     .to_string()
                     .as_bytes(),
             );

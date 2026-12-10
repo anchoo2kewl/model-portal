@@ -73,7 +73,11 @@ classifier gateway. Opaque service bearer keys and Azure-style `api-key` headers
 to the gateway for its own authentication. User keys never grant administration or
 production priority. The upstream gateway must independently validate service keys.
 
-Chat history stays in browser memory. The portal does not save conversations.
+The portal saves each finished chat answer in the private database, per user.
+The sidebar lists, searches, opens, renames, and deletes your own chats. A stopped
+or failed answer is not saved. Limits: 200 chats per user, 200 messages per chat,
+128 KiB per message, 80-character titles. A disabled account cannot read its chats.
+Deleting a user row in the database also deletes that user's chats.
 The page renders model output as text; it does not execute HTML or Markdown.
 Browser mutations require the configured HTTPS Origin and use Secure, HttpOnly,
 SameSite=Strict cookies. No third-party scripts, web fonts, or frontend framework.

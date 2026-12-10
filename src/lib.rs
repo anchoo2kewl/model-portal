@@ -1,3 +1,4 @@
+mod chats;
 pub mod security;
 pub mod store;
 
@@ -115,6 +116,7 @@ impl App {
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .merge(security::routes())
+        .merge(chats::routes())
         .route(
             "/",
             get(|| async { Html(include_str!("../static/index.html")) }),

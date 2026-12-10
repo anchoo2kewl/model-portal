@@ -2,12 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-function element() { return { value:'', textContent:'', hidden:false, disabled:false, append(){}, replaceChildren(){}, focus(){}, classList:{toggle(){}}, showModal(){this.open=true;}, close(){this.open=false;} }; }
+function element() { return { value:'', textContent:'', hidden:false, disabled:false, dataset:{}, append(){}, replaceChildren(){}, focus(){}, classList:{toggle(){}}, showModal(){this.open=true;}, close(){this.open=false;} }; }
 async function fixture(options = {}) {
   const elements = new Map(); let resolveKey;
   const context = vm.createContext({
     document: {getElementById(id) {if(!elements.has(id)) elements.set(id,element()); return elements.get(id);},querySelectorAll(){return [];},createElement:element},
-    location:{origin:'https://portal.example'},setTimeout(){},DOMException,AbortController,TextDecoder,
+    location:{origin:'https://portal.example'},setTimeout(){},clearTimeout(){},DOMException,AbortController,TextDecoder,
     fetch: async (path) => {
       if(path==='/portal/config' && options.config) return options.config;
       if(path==='/portal/keys' && resolveKey===null) return new Promise(resolve => {resolveKey=resolve;});
@@ -38,7 +38,7 @@ test('sign-out removes prompts, classifier state and result, and identity',async
 });
 test('a final SSE data line without a newline is retained',async()=>{
   const f=await fixture();
-  const bytes=Buffer.from('data: {"choices":[{"delta":{"content":"tail"}}]}');let calls=0;
+  const bytes=Buffer.from('data: {"choices":[{"delta":{"content":"tail"},"finish_reason":"stop"}]}');let calls=0;
   f.context.fetch=async()=>({ok:true,status:200,body:{getReader(){return {async read(){return calls++===0?{done:false,value:bytes}:{done:true,value:undefined};}};}}});
   f.context.document.getElementById('prompt').value='synthetic';
   await f.elements.get('chat-form').onsubmit({preventDefault(){}});
@@ -183,7 +183,7 @@ test('failed sign-in assertion has a passkey-specific error',async()=>{
 });
 test('an immediate initial sign-out runs after passkey state is initialized',async()=>{
   const source=fs.readFileSync('static/app.js','utf8');const end=source.indexOf('async function enter()');
-  const elements=new Map();const context=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},querySelectorAll(){return [];}},setTimeout(){}});
+  const elements=new Map();const context=vm.createContext({document:{getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},querySelectorAll(){return [];}},setTimeout(){},clearTimeout(){}});
   vm.runInContext(source.slice(0,end)+'\nsignOut();',context);
   assert.equal(vm.runInContext('signedIn',context),false);
 });
@@ -198,4 +198,119 @@ test('public workspace configuration survives a session change',async()=>{
   assert.equal(f.elements.get('brand-name').textContent,'Private workspace');
   assert.equal(f.elements.get('brand-tagline').textContent,'One place for models.');
   assert.equal(f.elements.get('forgot-password').hidden,false);
+});
+
+function stream(text, finish = true) {
+  let sent = false;
+  return {ok:true,status:200,body:{getReader(){return {async read(){ if (sent) return {done:true,value:undefined}; sent = true; return {done:false,value:Buffer.from(`data: ${JSON.stringify({choices:[{delta:{content:text}}]})}\n${finish ? 'data: [DONE]\n' : ''}`)}; }, async cancel(){}};}}};
+}
+function json(body) { return {ok:true,status:200,headers:{get:()=> 'application/json'},text:async()=>JSON.stringify(body)}; }
+function chatFetch(f, calls, saves = {}) {
+  const previous = f.context.fetch;
+  f.context.fetch = async (path, options = {}) => {
+    calls.push({path, method: options.method || 'GET', body: options.body && JSON.parse(options.body)});
+    if (path === '/v1/chat/completions') return saves.stream ? saves.stream() : stream('synthetic answer');
+    if (path.startsWith('/portal/chats') && options.method === 'POST') return saves.save ? saves.save(path) : json({id:'chat-1',title:'first'});
+    return previous(path, options);
+  };
+}
+async function send(f, text) { f.context.document.getElementById('prompt').value = text; await f.elements.get('chat-form').onsubmit({preventDefault(){}}); }
+
+test('a complete exchange creates a chat and the next one continues it',async()=>{
+  const f=await fixture();const calls=[];chatFetch(f,calls);f.context.document.getElementById('model').value='test-model';
+  await send(f,'first question');
+  const create=calls.find(c=>c.path==='/portal/chats'&&c.method==='POST');
+  assert.deepEqual(create.body,{model:'test-model',prompt:'first question',answer:'synthetic answer'});
+  assert.equal(vm.runInContext('chatId',f.context),'chat-1');
+  await send(f,'second question');
+  const append=calls.find(c=>c.path==='/portal/chats/chat-1');
+  assert.equal(append.method,'POST');assert.equal(append.body.prompt,'second question');
+  assert.equal(vm.runInContext('history.length',f.context),4);
+});
+test('stopped and failed answers are not saved',async()=>{
+  const f=await fixture();const calls=[];
+  chatFetch(f,calls,{stream:()=>{throw new DOMException('stopped','AbortError');}});
+  await send(f,'stopped');
+  chatFetch(f,calls,{stream:()=>({ok:false,status:502})});
+  await send(f,'failed');
+  assert.equal(calls.filter(c=>c.path.startsWith('/portal/chats')&&c.method==='POST').length,0);
+  assert.equal(vm.runInContext('chatId',f.context),null);
+});
+test('opening a saved chat restores its messages and continues it',async()=>{
+  const f=await fixture();const calls=[];chatFetch(f,calls);const previous=f.context.fetch;
+  f.context.fetch=async(path,options)=>path==='/portal/chats/old-chat'&&options?.method==='GET'?json({id:'old-chat',title:'old',messages:[{role:'user',content:'old question',model:'test-model'},{role:'assistant',content:'old answer',model:'test-model'}]}):previous(path,options);
+  await vm.runInContext('openChat',f.context)('old-chat');
+  assert.equal(vm.runInContext('chatId',f.context),'old-chat');
+  await send(f,'follow-up');
+  const request=calls.find(c=>c.path==='/v1/chat/completions');
+  assert.deepEqual(request.body.messages.map(m=>m.content),['old question','old answer','follow-up']);
+  assert.ok(calls.some(c=>c.path==='/portal/chats/old-chat'&&c.method==='POST'));
+});
+test('a late save after New chat does not attach the new chat to the old id',async()=>{
+  const f=await fixture();const calls=[];let release;
+  chatFetch(f,calls,{save:()=>new Promise(resolve=>{release=()=>resolve(json({id:'late-chat',title:'late'}));})});
+  const pending=send(f,'question');
+  while(!release) await new Promise(resolve=>setImmediate(resolve));
+  vm.runInContext('resetChat()',f.context);release();await pending;
+  assert.equal(vm.runInContext('chatId',f.context),null);assert.equal(vm.runInContext('history.length',f.context),0);
+});
+test('sign-out forgets the open chat',async()=>{
+  const f=await fixture();
+  vm.runInContext("chatId = 'private-chat'; history = [{role:'user',content:'x'}];",f.context);
+  vm.runInContext('signOut()',f.context);
+  assert.equal(vm.runInContext('chatId',f.context),null);assert.equal(vm.runInContext('history.length',f.context),0);
+});
+test('chats are grouped by their last update',async()=>{
+  const f=await fixture();const group=vm.runInContext('chatGroup',f.context);
+  const now=new Date(2026,11,9,15,0,0);const at=(d,h)=>new Date(2026,11,d,h).getTime()/1000;
+  assert.equal(group(at(9,1),now),'Today');assert.equal(group(at(8,23),now),'Yesterday');
+  assert.equal(group(at(3,12),now),'Previous 7 days');assert.equal(group(at(1,12),now),'Older');
+});
+test('search sends the query and shows the snippet as text',async()=>{
+  const f=await fixture();const paths=[];const previous=f.context.fetch;const appended=[];
+  f.context.fetch=async(path,options)=>{paths.push(path);return path.startsWith('/portal/chats?q=')?json([{id:'c1',title:'Found',updated:0,snippet:'…<b>needle</b>…'}]):previous(path,options);};
+  const realCreate=f.context.document.createElement;
+  f.context.document.createElement=()=>{const e=realCreate();e.append=(...items)=>appended.push(...items);return e;};
+  f.context.document.getElementById('chat-search').value='  a%b&c ';
+  await vm.runInContext('loadChats',f.context)();
+  assert.ok(paths.includes('/portal/chats?q=a%25b%26c'));
+  const snippet=appended.find(e=>e.className==='chat-snippet');
+  assert.equal(snippet.textContent,'…<b>needle</b>…');
+  vm.runInContext('signOut()',f.context);assert.equal(f.elements.get('chat-search').value,'');
+});
+test('a failed save is sent again, in order, before the next exchange',async()=>{
+  const f=await fixture();const calls=[];let fail=true;
+  chatFetch(f,calls,{save:path=>{ if(fail){fail=false;return {ok:false,status:500};} return json({id:'chat-9',title:'t'}); }});
+  await send(f,'first');
+  assert.match(f.elements.get('status').textContent,/not saved/);
+  await send(f,'second');
+  const saves=calls.filter(c=>c.method==='POST'&&c.path.startsWith('/portal/chats')).map(c=>[c.path,c.body.prompt]);
+  assert.deepEqual(saves,[['/portal/chats','first'],['/portal/chats','first'],['/portal/chats/chat-9','second']]);
+});
+test('an interrupted stream is neither saved nor used as context',async()=>{
+  const f=await fixture();const calls=[];let turn=0;chatFetch(f,calls,{stream:()=>stream(++turn===1?'cut off':'complete',turn!==1)});
+  await send(f,'first');
+  assert.equal(calls.filter(c=>c.method==='POST'&&c.path.startsWith('/portal/chats')).length,0);
+  assert.match(f.elements.get('status').textContent,/interrupted/);
+  await send(f,'second');
+  const last=calls.filter(c=>c.path==='/v1/chat/completions').at(-1);
+  assert.deepEqual(last.body.messages.map(m=>m.content),['second']);
+  assert.deepEqual(calls.filter(c=>c.method==='POST'&&c.path.startsWith('/portal/chats')).map(c=>c.body.prompt),['second']);
+});
+test('New chat during a slow save frees the composer at once',async()=>{
+  const f=await fixture();const calls=[];let release;
+  chatFetch(f,calls,{save:()=>new Promise(resolve=>{release=()=>resolve(json({id:'slow',title:'t'}));})});
+  const pending=send(f,'question');
+  while(!release) await new Promise(resolve=>setImmediate(resolve));
+  vm.runInContext('resetChat()',f.context);
+  assert.equal(f.elements.get('send').disabled,false);assert.equal(vm.runInContext('controller',f.context),null);
+  release();await pending;assert.equal(vm.runInContext('chatId',f.context),null);
+});
+test('a slow chat load cannot replace a message sent after it',async()=>{
+  const f=await fixture();const calls=[];chatFetch(f,calls);const previous=f.context.fetch;let release;
+  f.context.fetch=async(path,options)=>path==='/portal/chats/old'&&options?.method==='GET'?new Promise(resolve=>{release=()=>resolve(json({id:'old',title:'old',messages:[{role:'user',content:'old question',model:'test-model'}]}));}):previous(path,options);
+  const opening=vm.runInContext('openChat',f.context)('old');
+  await send(f,'new question');release();await opening;
+  assert.equal(vm.runInContext('chatId',f.context),'chat-1');
+  assert.equal(vm.runInContext('history[0].content',f.context),'new question');
 });

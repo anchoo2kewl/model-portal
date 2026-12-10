@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use axum::body::to_bytes;
 

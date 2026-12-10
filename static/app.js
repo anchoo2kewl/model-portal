@@ -25,6 +25,7 @@ async function api(path, method = 'GET', body) {
   return result;
 }
 function signOut() {
+  window.dispatchEvent(new Event("portal-logout"));
   epoch += 1; passkeyController?.abort(); signedIn = false; controller?.abort(); controller = null; history = []; chatId = null; chatView += 1; chatLoad += 1; unsaved = []; clearTimeout(searchTimer); $('messages').replaceChildren(); $('chat-list').replaceChildren();
   for (const id of ['chat-search', 'prompt', 'key-name', 'user-email', 'user-password', 'classify-state', 'email', 'password', 'current-password', 'new-password', 'passkey-password', 'passkey-name']) $(id).value = '';
   $('classify-result').textContent = ''; $('identity').textContent = ''; $('send').disabled = false; $('stop').hidden = true;
@@ -37,6 +38,7 @@ function signOut() {
 async function enter() {
   const me = await api('/portal/me'); signedIn = true;
   $('identity').textContent = me.email; $('admin-tab').hidden = !me.admin;
+  window.dispatchEvent(new CustomEvent('portal-identity', {detail: {admin: me.admin}}));
   $('landing').hidden = true; $('workspace').hidden = false; $('logout').hidden = false;
   const models = await api('/v1/models'); $('model').replaceChildren();
   for (const model of models.data) { const option = document.createElement('option'); option.value = model.id; option.textContent = model.id; $('model').append(option); }

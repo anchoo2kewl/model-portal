@@ -26,14 +26,16 @@ async fn app() -> Arc<App> {
         .create_user("admin@example.com", &password_hash(PASSWORD).unwrap(), true)
         .await
         .unwrap();
-    App::new(
+    let mut app = App::new(
         store,
         token(),
         ORIGIN.into(),
         "http://127.0.0.1:1".into(),
         vec!["model-a".into(), "model-b".into()],
     )
-    .unwrap()
+    .unwrap();
+    App::configure_metrics(&mut app, ":memory:").await.unwrap();
+    app
 }
 
 async fn call(
@@ -455,6 +457,7 @@ async fn streaming_and_service_credential_boundaries() {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers["content-type"], "text/event-stream");
+        uuid::Uuid::parse_str(headers["x-request-id"].to_str().unwrap()).unwrap();
         assert!(String::from_utf8_lossy(&body).contains("synthetic"));
     }
     assert_eq!(
@@ -992,3 +995,6 @@ async fn landing_page_links_to_public_favicon() {
             .contains("viewBox=\"0 0 48 48\"")
     );
 }
+
+#[path = "portal/metrics.rs"]
+mod metrics;

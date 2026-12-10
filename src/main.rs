@@ -81,6 +81,7 @@ async fn main() -> store::Result<()> {
         env::var("PORTAL_GATEWAY_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()),
         models,
     )?;
+    App::configure_metrics(&mut app, db_path.to_str().ok_or("invalid database path")?).await?;
     if let Ok(key) = env::var("PORTAL_RESTRICTED_GATEWAY_KEY") {
         App::configure_restricted(
             &mut app,

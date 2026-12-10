@@ -1,4 +1,5 @@
 mod chats;
+pub mod metrics;
 pub mod security;
 pub mod store;
 
@@ -7,7 +8,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -30,6 +31,7 @@ const COOKIE: &str = "__Host-ai_session";
 
 pub struct App {
     security: security::Security,
+    metrics: Arc<metrics::Metrics>,
     pub store: Mutex<Store>,
     client: reqwest::Client,
     origin: String,
@@ -45,6 +47,15 @@ pub struct App {
 }
 
 impl App {
+    pub async fn configure_metrics(app: &mut Arc<Self>, path: &str) -> store::Result<()> {
+        let app = Arc::get_mut(app).ok_or("configure metrics before sharing the application")?;
+        app.metrics = metrics::Metrics::open(path).await.unwrap_or_else(|_| {
+            eprintln!("Telemetry database unavailable; inference remains active.");
+            metrics::Metrics::disabled()
+        });
+        Ok(())
+    }
+
     pub fn new(
         store: Store,
         gateway_key: String,
@@ -75,6 +86,7 @@ impl App {
         let security = security::Security::new(&origin)?;
         Ok(Arc::new(Self {
             security,
+            metrics: metrics::Metrics::disabled(),
             store: Mutex::new(store),
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -147,6 +159,29 @@ pub fn router(app: Arc<App>) -> Router {
                     include_str!("../static/app.js"),
                 )
             }),
+        )
+        .route(
+            "/metrics.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../static/metrics.js"),
+                )
+            }),
+        )
+        .route(
+            "/metrics.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../static/metrics.css"),
+                )
+            }),
+        )
+        .route("/portal/metrics", get(metrics::dashboard))
+        .route(
+            "/v1/telemetry",
+            post(metrics::ingest).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/portal/login", post(login))
         .route("/portal/logout", post(logout))
@@ -537,6 +572,8 @@ async fn models(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult<Js
 }
 
 async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Response> {
+    let start = Instant::now();
+    let mut policy = "legacy";
     let bearer = req
         .headers()
         .get("authorization")
@@ -558,6 +595,7 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
                 .map_err(internal)?
                 .ok_or(StatusCode::UNAUTHORIZED)?;
             managed = true;
+            policy = if restricted { "restricted" } else { "general" };
             if restricted {
                 app.restricted_gateway_key
                     .as_ref()
@@ -572,6 +610,7 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
     } else {
         user(&app, req.headers()).await?;
         managed = true;
+        policy = "general";
         app.gateway_key.clone()
     };
     let path = req.uri().path().to_owned();
@@ -595,12 +634,16 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
     let body = to_bytes(req.into_body(), 512 * 1024)
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let parsed = serde_json::from_slice::<Value>(&body);
+    if managed && path != "/v1/decide" && parsed.is_err() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let request = parsed.unwrap_or(Value::Null);
     if managed && path != "/v1/decide" {
-        let json: Value = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
         let deployment = path
             .strip_prefix("/openai/deployments/")
             .and_then(|rest| rest.strip_suffix("/chat/completions"));
-        let body_model = json.get("model").and_then(Value::as_str);
+        let body_model = request.get("model").and_then(Value::as_str);
         let selected = deployment.or(body_model).ok_or(StatusCode::BAD_REQUEST)?;
         if !app.models.iter().any(|model| model == selected)
             || deployment
@@ -610,7 +653,29 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
             return Err(StatusCode::BAD_REQUEST);
         }
     }
-    let upstream = app
+    let selected = path
+        .strip_prefix("/openai/deployments/")
+        .and_then(|rest| rest.strip_suffix("/chat/completions"))
+        .or_else(|| request.get("model").and_then(Value::as_str))
+        .unwrap_or("other");
+    let model = if path == "/v1/decide" {
+        "classifier"
+    } else if app.models.iter().any(|model| model == selected) {
+        selected
+    } else {
+        "other"
+    };
+    let operation = match path.as_str() {
+        "/v1/chat/completions" => "chat",
+        "/v1/responses" => "responses",
+        "/v1/decide" => "classifier",
+        _ => "deployment",
+    };
+    let capture = app
+        .metrics
+        .capture(&request, model, operation, policy, start);
+    let request_id = capture.id().to_owned();
+    let upstream = match app
         .client
         .post(format!("{}{target}", app.gateway))
         .bearer_auth(key)
@@ -618,7 +683,13 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
         .body(body)
         .send()
         .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    {
+        Ok(response) => response,
+        Err(_) => {
+            capture.failed();
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+    };
     let status = upstream.status();
     let mut headers = HeaderMap::new();
     for name in ["content-type", "retry-after"] {
@@ -626,5 +697,23 @@ async fn inference(State(app): State<Arc<App>>, req: Request) -> ApiResult<Respo
             headers.insert(name, value.clone());
         }
     }
-    Ok((status, headers, Body::from_stream(upstream.bytes_stream())).into_response())
+    let stream = upstream
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"));
+    headers.insert(
+        "x-request-id",
+        HeaderValue::from_str(&request_id).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+    );
+    Ok((
+        status,
+        headers,
+        capture.response(
+            status.as_u16(),
+            stream,
+            Body::from_stream(upstream.bytes_stream()),
+        ),
+    )
+        .into_response())
 }
